@@ -85,7 +85,6 @@ class PaperTestCase(unittest.TestCase):
                 "options": ["A. LAN", "B. WAN", "C. MAN", "D. 以上都不是"],
                 "knowledge_point_ids": [self.kp["网络分类"]],
                 "difficulty": "easy",
-                "total_score": 5,
                 "answer": "A",
                 "explanation": "局域网即 LAN。",
                 "grading_rubric": None,
@@ -96,10 +95,9 @@ class PaperTestCase(unittest.TestCase):
                 "question_content": "简述 OSI 七层模型包含哪些层。",
                 "knowledge_point_ids": [self.kp["OSI 七层模型"]],
                 "difficulty": "medium",
-                "total_score": 10,
                 "answer": "物理层、数据链路层、网络层、传输层、会话层、表示层、应用层",
                 "explanation": "见教材第二章。",
-                "grading_rubric": "答出全部七层得 10 分，每缺一层扣 1.5 分。",
+                "grading_rubric": "答出全部七层为答对，缺少任意一层为答错。",
                 "source_references": [{"markdown_path": "markdown/chapter_02.md", "anchor": "OSI 模型分为七层"}],
             },
         ]
@@ -113,7 +111,6 @@ class PaperTestCase(unittest.TestCase):
                 "count": 2,
                 "question_types": ["single_choice", "short_answer"],
                 "difficulty": "medium",
-                "total_score": 15,
                 "coverage": "even",
                 "mode": "comprehensive",
             },
@@ -142,7 +139,7 @@ class TestPaperGeneration(PaperTestCase):
         self.assertEqual(out["paper"]["params"]["difficulty"], "medium")
         self.assertEqual(out["paper"]["params"]["count"], 2)
         self.assertTrue(out["defaults_applied"])
-        self.assertEqual(out["max_score"], 15)
+        self.assertNotIn("max_score", out)
 
         # 生成试卷时同步落盘 Markdown（试卷与答案各一份）
         paper_md = Path(out["paper_markdown_path"])
@@ -157,7 +154,7 @@ class TestPaperGeneration(PaperTestCase):
         self.assertIn("下列哪一项属于局域网", paper_text)
         self.assertNotIn("局域网即 LAN", paper_text)
         self.assertIn("局域网即 LAN", answers_text)
-        self.assertIn("每缺一层扣 1.5 分", answers_text)
+        self.assertIn("缺少任意一层为答错", answers_text)
 
         qs = out["questions"]
         self.assertEqual(len(qs), 2)
@@ -172,7 +169,8 @@ class TestPaperGeneration(PaperTestCase):
             self.assertNotIn("explanation", q)
             self.assertNotIn("grading_rubric", q)
             self.assertTrue(q["knowledge_point_ids"])
-        self.assertEqual(shown["paper"]["max_score"], 15)
+            self.assertNotIn("total_score", q)
+        self.assertNotIn("max_score", shown["paper"])
 
         answers = run_cli(
             self.data_dir, "paper", "answers", "--course", self.course, "--paper", out["paper_id"]
@@ -186,7 +184,7 @@ class TestPaperGeneration(PaperTestCase):
         self.assertIn("下列哪一项属于局域网", exported["paper_markdown"])
         self.assertNotIn("局域网即 LAN", exported["paper_markdown"])
         self.assertIn("局域网即 LAN", exported["answers_markdown"])
-        self.assertIn("每缺一层扣 1.5 分", exported["answers_markdown"])
+        self.assertIn("缺少任意一层为答错", exported["answers_markdown"])
         self.assertEqual(Path(exported["paper_markdown_path"]), paper_md)
         self.assertEqual(Path(exported["answers_markdown_path"]), answers_md)
         self.assertEqual(exported["paper_markdown"], paper_md.read_text(encoding="utf-8"))
@@ -218,7 +216,7 @@ class TestPaperGeneration(PaperTestCase):
         qs = self.questions()
         qs[1]["grading_rubric"] = ""
         out = self.create(self.make_payload(questions=qs), expect=(2,))
-        self.assertIn("评分标准", out["error"])
+        self.assertIn("判定要点", out["error"])
 
     def test_question_must_trace_to_source_material(self):
         qs = self.questions()
@@ -244,10 +242,9 @@ class TestPaperGeneration(PaperTestCase):
                     "options": ["A. 1", "B. 2"] if qtype in ("single_choice", "multiple_choice") else None,
                     "knowledge_point_ids": [self.kp["网络分类"]],
                     "difficulty": "medium",
-                    "total_score": 5,
                     "answer": "A",
                     "explanation": "解析",
-                    "grading_rubric": "评分标准" if qtype in ("short_answer", "calculation") else None,
+                    "grading_rubric": "答对/答错判定要点" if qtype in ("short_answer", "calculation") else None,
                     "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
                 }
             )

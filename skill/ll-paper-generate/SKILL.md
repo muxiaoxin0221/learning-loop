@@ -1,13 +1,13 @@
 ---
 name: ll-paper-generate
-description: 按指定范围与参数生成试卷、标准答案、解析和评分标准，并支持针对知识点的专项题与变式题。
+description: 按指定范围与参数生成试卷、标准答案、解析和答对/答错判定要点，并支持针对知识点的专项题与变式题。
 ---
 
 # ll-paper-generate：智能试卷生成
 
 ## 目标
 
-根据用户指定的教材范围与出题要求，生成试卷与配套答案、解析、评分标准，以及专项/变式题。只写试卷与试题，不写答题与诊断数据。只使用已经由 `ll-parse` 解析并入库的章节与知识点出题。
+根据用户指定的教材范围与出题要求，生成试卷与配套答案、解析、判定要点，以及专项/变式题。只写试卷与试题，不写答题与诊断数据。只使用已经由 `ll-parse` 解析并入库的章节与知识点出题。
 
 ## 前置门禁（必须最先执行）
 
@@ -20,19 +20,20 @@ description: 按指定范围与参数生成试卷、标准答案、解析和评�
 ## 流程
 
 1. **确定范围与题目素材**：在通过前置门禁后，用 `../ll-runtime/scripts/cli.py source chapters --course <id>` 确认章节结构，用 `../ll-runtime/scripts/cli.py kp list --course <id>` / `../ll-runtime/scripts/cli.py kp show` 取知识点；只读取指定范围对应的章节 Markdown（`markdown/chapter_*.md`）作为出题依据，不遍历或解析其他章节。
-2. **确定参数**：考试范围、题目数量、题型分布、难度（easy/medium/hard）、分值、知识点覆盖方式（even/focus/specified）、考试模式（comprehensive/special/variant）。用户没指定的参数可以省略，脚本会采用合理默认值并在 `defaults_applied` 里列出——把默认值告知用户。MVP 支持六种题型：单选、多选、判断、填空、简答、计算。
-3. **生成题目**：每道题都要有 `question_type`、`question_content`、`options`（选择题）、`knowledge_point_ids`、`difficulty`、`total_score`、`answer`、`explanation`、`grading_rubric`（简答/计算题必填）、`source_references`（教材出处）。综合题（关联多个知识点）必须指定 `primary_knowledge_point_id` 区分主要与辅助知识点。题目只基于指定教材，不编造教材中不存在的定义、公式或结论。
-4. **入库并同步 Markdown**：`../ll-runtime/scripts/cli.py paper create --json '<payload>'`，返回 `paper_id`、题目、`max_score`，并同步把试卷与答案写入课程目录的 `papers/<paper_id>.md` 和 `papers/<paper_id>-answers.md`（返回 `paper_markdown_path` 与 `answers_markdown_path`）。把生成的 Markdown 试卷路径告知用户。
+2. **确定参数**：考试范围、题目数量、题型分布、难度（easy/medium/hard）、知识点覆盖方式（even/focus/specified）、考试模式（comprehensive/special/variant）。不设置题目分数。用户没指定的参数可以省略，脚本会采用合理默认值并在 `defaults_applied` 里列出——把默认值告知用户。MVP 支持六种题型：单选、多选、判断、填空、简答、计算。
+3. **生成题目**：每道题都要有 `question_type`、`question_content`、`options`（选择题）、`knowledge_point_ids`、`difficulty`、`answer`、`explanation`、`grading_rubric`（简答/计算题的答对/答错判定要点，必填）、`source_references`（教材出处）。题目不设置分数。综合题（关联多个知识点）必须指定 `primary_knowledge_point_id` 区分主要与辅助知识点。题目只基于指定教材，不编造教材中不存在的定义、公式或结论。
+4. **入库并同步 Markdown**：`../ll-runtime/scripts/cli.py paper create --json '<payload>'`，返回 `paper_id` 与题目，并同步把试卷与答案写入课程目录的 `papers/<paper_id>.md` 和 `papers/<paper_id>-answers.md`（返回 `paper_markdown_path` 与 `answers_markdown_path`）。把生成的 Markdown 试卷路径告知用户。
 5. **展示与导出**：
    - 试卷视图（不含答案）：`../ll-runtime/scripts/cli.py paper show --course <id> --paper <P...>`
-   - 答案与评分标准：`../ll-runtime/scripts/cli.py paper answers --course <id> --paper <P...>`
+   - 答案与判定要点：`../ll-runtime/scripts/cli.py paper answers --course <id> --paper <P...>`
    - Markdown 导出（试卷与答案分开，同时更新上述 Markdown 文件）：`../ll-runtime/scripts/cli.py paper export --course <id> --paper <P...>`
 6. **变式题 / 专项题**：针对一个或少数知识点说「再出几道新题」时，默认生成 3～5 题，调用 `../ll-runtime/scripts/cli.py variant create --json '<payload>'`（`knowledge_point_ids`、`questions`、可选 `mode`: `variant` 或 `special`）。脚本会与历史试题比对，出现重复会返回错误并列出重复项，此时重新生成而不是绕过。
 
 ## 边界
 
-- 只写 Paper、Question（含答案、解析、评分标准）以及对应的 Markdown 试卷文件；不写答题记录、批改结果与掌握状态。
+- 只写 Paper、Question（含答案、解析、判定要点）以及对应的 Markdown 试卷文件；不写答题记录、批改结果与掌握状态。
 - 每道题必须关联知识点 ID 并保存难度（由出题时判断，诊断阶段直接使用）。
+- 不保存题目分数、总分或分值；对错由后续 `ll-paper-grade` 记录为答对/答错。
 - 不确定或质量不合格的题目要标记或重新生成，不要留在试卷里。
 - 变式题作为独立试卷保存，不混入已有试卷。
 - 缺少已解析数据时必须阻塞并提示用户使用 `ll-parse`，不得通过读取原始教材、全量解析章节或自动调用 `ll-parse` 的方式继续。

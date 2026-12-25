@@ -86,7 +86,6 @@ class TestExportMigrationIdempotency(unittest.TestCase):
                             "options": ["A. LAN", "B. WAN"],
                             "knowledge_point_ids": [self.kp_id],
                             "difficulty": "easy",
-                            "total_score": 5,
                             "answer": "A",
                             "explanation": "解析",
                             "source_references": [{"markdown_path": "markdown/chapter_01.md"}],

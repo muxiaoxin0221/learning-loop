@@ -1,4 +1,4 @@
-"""Ticket 09: 主观题批改与低置信度处理。"""
+"""Ticket 09: 主观题对错判定与低置信度处理。"""
 import json
 import os
 import subprocess
@@ -70,7 +70,6 @@ class SubjectiveGradingCase(unittest.TestCase):
                 "options": ["A. LAN", "B. WAN"],
                 "knowledge_point_ids": [self.kp_id],
                 "difficulty": "easy",
-                "total_score": 5,
                 "answer": "A",
                 "explanation": "解析",
                 "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
@@ -80,10 +79,9 @@ class SubjectiveGradingCase(unittest.TestCase):
                 "question_content": "简述网络的三种分类。",
                 "knowledge_point_ids": [self.kp_id],
                 "difficulty": "medium",
-                "total_score": 10,
                 "answer": "局域网、城域网、广域网",
                 "explanation": "解析",
-                "grading_rubric": "三种各 3 分，表达 1 分。",
+                "grading_rubric": "答出三种分类为答对，缺少任意一种为答错。",
                 "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
             },
             {
@@ -91,10 +89,9 @@ class SubjectiveGradingCase(unittest.TestCase):
                 "question_content": "计算某网络地址的广播地址。",
                 "knowledge_point_ids": [self.kp_id],
                 "difficulty": "hard",
-                "total_score": 10,
                 "answer": "192.168.1.255",
                 "explanation": "解析",
-                "grading_rubric": "公式 3 分，过程 4 分，结果 3 分。",
+                "grading_rubric": "公式、过程与结果都正确为答对，否则为答错。",
                 "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
             },
         ]
@@ -170,13 +167,13 @@ class SubjectiveGradingCase(unittest.TestCase):
 
 
 class TestSubjectiveGrading(SubjectiveGradingCase):
-    def test_record_partial_scores_with_basis_and_confidence(self):
+    def test_record_judgements_with_basis_and_confidence(self):
         out = self.record(
             [
                 {
                     "question_id": self.q_short,
-                    "score": 7,
-                    "grading_basis": "答出两种得 6 分，表达 1 分",
+                    "is_correct": False,
+                    "grading_basis": "只答出两种分类，未答全",
                     "confidence": 0.85,
                     "status": "graded",
                     "error_cause": "incomplete",
@@ -184,35 +181,34 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
                 },
                 {
                     "question_id": self.q_calc,
-                    "score": 3,
-                    "grading_basis": "只写出公式，未计算",
+                    "is_correct": True,
+                    "grading_basis": "公式、过程和结果均正确",
                     "confidence": 0.6,
                     "status": "graded",
-                    "error_cause": "calculation",
-                    "error_cause_certainty": "certain",
                 },
             ]
         )
         grades = {g["question_id"]: g for g in out["grades"]}
-        self.assertEqual(grades[self.q_short]["score"], 7)
+        self.assertIs(grades[self.q_short]["is_correct"], False)
         self.assertEqual(grades[self.q_short]["confidence"], 0.85)
         self.assertEqual(grades[self.q_short]["grading_status"], "graded")
         self.assertEqual(out["paper_attempt"]["status"], "graded")
-        self.assertEqual(out["paper_attempt"]["total_score"], 15)
-        self.assertEqual(out["paper_attempt"]["max_score"], 25)
+        self.assertEqual(out["paper_attempt"]["correct_count"], 2)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 1)
+        self.assertEqual(out["paper_attempt"]["total_count"], 3)
 
         attempts = {a["question_id"]: a for a in self.show()["attempts"]}
-        self.assertEqual(attempts[self.q_short]["grading_basis"], "答出两种得 6 分，表达 1 分")
+        self.assertEqual(attempts[self.q_short]["grading_basis"], "只答出两种分类，未答全")
         self.assertEqual(attempts[self.q_short]["error_cause"], "incomplete")
         self.assertEqual(attempts[self.q_short]["error_cause_certainty"], "certain")
 
-    def test_pending_review_records_provisional_score_and_note(self):
+    def test_pending_review_records_provisional_judgement_and_note(self):
         out = self.record(
             [
                 {
                     "question_id": self.q_short,
-                    "score": 6,
-                    "grading_basis": "处于评分要点边界",
+                    "is_correct": False,
+                    "grading_basis": "处于判定要点边界",
                     "confidence": 0.4,
                     "status": "pending_review",
                     "note": "表达有歧义，需用户确认",
@@ -221,7 +217,7 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
                 },
                 {
                     "question_id": self.q_calc,
-                    "score": 8,
+                    "is_correct": True,
                     "grading_basis": "过程正确，结果小数位不同",
                     "confidence": 0.9,
                     "status": "graded",
@@ -232,9 +228,11 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
         short = grades[self.q_short]
         self.assertEqual(short["grading_status"], "pending_review")
         self.assertTrue(short["provisional"])
-        self.assertEqual(short["score"], 6)
+        self.assertIs(short["is_correct"], False)
         self.assertIn("需用户确认", short["grading_basis"])
         self.assertEqual(out["paper_attempt"]["status"], "pending_review")
+        self.assertEqual(out["paper_attempt"]["correct_count"], 2)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 0)
 
         attempts = {a["question_id"]: a for a in self.show()["attempts"]}
         self.assertEqual(attempts[self.q_short]["grading_status"], "pending_review")
@@ -245,14 +243,14 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
             [
                 {
                     "question_id": self.q_short,
-                    "score": 4,
+                    "is_correct": False,
                     "grading_basis": "要点缺失",
                     "confidence": 0.7,
                     "status": "graded",
                 },
                 {
                     "question_id": self.q_calc,
-                    "score": 0,
+                    "is_correct": False,
                     "grading_basis": "结果错误",
                     "confidence": 0.7,
                     "status": "graded",
@@ -268,26 +266,27 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
     def test_regrading_creates_new_version_without_overwriting_history(self):
         self.record(
             [
-                {"question_id": self.q_short, "score": 5, "grading_basis": "初评", "confidence": 0.6},
-                {"question_id": self.q_calc, "score": 5, "grading_basis": "初评", "confidence": 0.6},
+                {"question_id": self.q_short, "is_correct": False, "grading_basis": "初评", "confidence": 0.6},
+                {"question_id": self.q_calc, "is_correct": True, "grading_basis": "初评", "confidence": 0.6},
             ]
         )
         out = self.record(
             [
-                {"question_id": self.q_short, "score": 8, "grading_basis": "复评", "confidence": 0.9},
+                {"question_id": self.q_short, "is_correct": True, "grading_basis": "复评", "confidence": 0.9},
             ]
         )
-        self.assertEqual(out["paper_attempt"]["total_score"], 18)
+        self.assertEqual(out["paper_attempt"]["correct_count"], 3)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 0)
         versions = [a for a in self.show()["attempts"] if a["question_id"] == self.q_short]
         # 提交时建的第 1 版 + 初评第 2 版 + 复评第 3 版，历史全部保留
         self.assertEqual(len(versions), 3)
         latest = [a for a in versions if a["is_latest"]]
         self.assertEqual(len(latest), 1)
         self.assertEqual(latest[0]["version"], 3)
-        self.assertEqual(latest[0]["score"], 8)
+        self.assertIs(latest[0]["is_correct"], True)
         by_version = {a["version"]: a for a in versions}
         self.assertEqual(by_version[1]["grading_status"], "pending_grading")
-        self.assertEqual(by_version[2]["score"], 5)
+        self.assertIs(by_version[2]["is_correct"], False)
         self.assertEqual(by_version[2]["grading_basis"], "初评")
 
     def test_review_confirms_pending_review_and_updates_status(self):
@@ -295,27 +294,30 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
             [
                 {
                     "question_id": self.q_short,
-                    "score": 6,
-                    "grading_basis": "边界分",
+                    "is_correct": False,
+                    "grading_basis": "边界判定",
                     "confidence": 0.4,
                     "status": "pending_review",
                     "note": "待确认",
                 },
-                {"question_id": self.q_calc, "score": 8, "grading_basis": "正确", "confidence": 0.9},
+                {"question_id": self.q_calc, "is_correct": True, "grading_basis": "正确", "confidence": 0.9},
             ]
         )
-        out = self.review({"question_id": self.q_short, "confirmed": True, "final_score": 9})
+        out = self.review(
+            {"question_id": self.q_short, "confirmed": True, "is_correct": True}
+        )
         self.assertEqual(out["grading_status"], "graded")
-        self.assertEqual(out["score"], 9)
+        self.assertIs(out["is_correct"], True)
         self.assertEqual(out["paper_attempt"]["status"], "graded")
-        self.assertEqual(out["paper_attempt"]["total_score"], 22)
+        self.assertEqual(out["paper_attempt"]["correct_count"], 3)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 0)
         versions = [a for a in self.show()["attempts"] if a["question_id"] == self.q_short]
         self.assertEqual(len(versions), 3)
         by_version = {a["version"]: a for a in versions}
         self.assertEqual(by_version[2]["grading_status"], "pending_review")
         latest = [a for a in versions if a["is_latest"]][0]
         self.assertEqual(latest["grading_status"], "graded")
-        self.assertEqual(latest["score"], 9)
+        self.assertIs(latest["is_correct"], True)
         self.assertIn("确认", latest["grading_basis"])
 
     def test_review_without_confirmation_is_rejected(self):
@@ -323,20 +325,24 @@ class TestSubjectiveGrading(SubjectiveGradingCase):
             [
                 {
                     "question_id": self.q_short,
-                    "score": 6,
-                    "grading_basis": "边界分",
+                    "is_correct": False,
+                    "grading_basis": "边界判定",
                     "status": "pending_review",
                 },
-                {"question_id": self.q_calc, "score": 8, "grading_basis": "正确"},
+                {"question_id": self.q_calc, "is_correct": True, "grading_basis": "正确"},
             ]
         )
         out = self.review({"question_id": self.q_short}, expect=(2,))
         self.assertIn("确认", out["error"])
 
-    def test_score_out_of_range_and_foreign_question_are_rejected(self):
-        out = self.record([{"question_id": self.q_short, "score": 99}], expect=(2,))
-        self.assertIn("得分超出范围", out["error"])
-        out = self.record([{"question_id": "Q9999", "score": 1}], expect=(2,))
+    def test_invalid_judgement_and_foreign_question_are_rejected(self):
+        out = self.record([{"question_id": self.q_short}], expect=(2,))
+        self.assertIn("缺少对错判定", out["error"])
+        out = self.record(
+            [{"question_id": self.q_short, "is_correct": "yes"}], expect=(2,)
+        )
+        self.assertIn("布尔值", out["error"])
+        out = self.record([{"question_id": "Q9999", "is_correct": True}], expect=(2,))
         self.assertIn("Q9999", out["error"])
 
 

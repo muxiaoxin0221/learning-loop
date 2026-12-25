@@ -65,13 +65,12 @@ class GradeTestCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def base(self, qtype, content, answer, score=5, **extra):
+    def base(self, qtype, content, answer, **extra):
         item = {
             "question_type": qtype,
             "question_content": content,
             "knowledge_point_ids": [self.kp_id],
             "difficulty": "medium",
-            "total_score": score,
             "answer": answer,
             "explanation": "解析",
             "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
@@ -107,8 +106,7 @@ class GradeTestCase(unittest.TestCase):
                 "short_answer",
                 "简述网络的三种分类。",
                 "局域网、城域网、广域网",
-                score=10,
-                grading_rubric="答出三种得 10 分，每种 3 分，另 1 分表达。",
+                grading_rubric="答出三种分类为答对，缺少任意一种为答错。",
             ),
         ]
         out = self.create_paper(qs)
@@ -131,14 +129,13 @@ class GradeTestCase(unittest.TestCase):
             }
         )
         attempts = {a["question_id"]: a for a in out["attempts"]}
-        self.assertEqual(attempts[single]["score"], 5)
-        self.assertEqual(attempts[multi]["score"], 5)
-        self.assertEqual(attempts[tf]["score"], 5)
-        self.assertEqual(attempts[fill]["score"], 5)
+        for qid in (single, multi, tf, fill):
+            self.assertIs(attempts[qid]["is_correct"], True, qid)
         self.assertEqual(attempts[short]["grading_status"], "pending_grading")
-        self.assertEqual(attempts[short]["score"], 0)
-        self.assertEqual(out["paper_attempt"]["total_score"], 20)
-        self.assertEqual(out["paper_attempt"]["max_score"], 30)
+        self.assertIsNone(attempts[short]["is_correct"])
+        self.assertEqual(out["paper_attempt"]["correct_count"], 4)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 0)
+        self.assertEqual(out["paper_attempt"]["total_count"], 5)
         self.assertEqual(out["paper_attempt"]["status"], "pending_grading")
 
         # 未提交的题记为未作答
@@ -156,14 +153,14 @@ class GradeTestCase(unittest.TestCase):
         self.assertIsNone(by_q[short]["user_answer"])
 
         result = by_q[single]
-        self.assertEqual(result["score"], 5)
-        self.assertEqual(result["max_score"], 5)
+        self.assertIs(result["is_correct"], True)
+        self.assertNotIn("score", result)
         self.assertEqual(result["grading_status"], "graded")
         self.assertTrue(result["grading_basis"])
         self.assertEqual(result["knowledge_point_ids"], [self.kp_id])
         self.assertEqual(result["chapter_id"], self.ch1)
 
-    def test_partial_and_wrong_answers_score_zero(self):
+    def test_partial_and_wrong_answers_are_incorrect(self):
         paper_id, qids = self.standard_paper()
         single, multi, tf, fill, short = qids
         out = self.submit(
@@ -180,8 +177,11 @@ class GradeTestCase(unittest.TestCase):
         )
         attempts = {a["question_id"]: a for a in out["attempts"]}
         for qid in (single, multi, tf, fill):
-            self.assertEqual(attempts[qid]["score"], 0, qid)
+            self.assertIs(attempts[qid]["is_correct"], False, qid)
             self.assertEqual(attempts[qid]["grading_status"], "graded")
+        self.assertEqual(out["paper_attempt"]["correct_count"], 0)
+        self.assertEqual(out["paper_attempt"]["wrong_count"], 4)
+        self.assertEqual(out["paper_attempt"]["total_count"], 5)
 
     def test_fill_blank_accepts_synonyms_and_numeric_tolerance(self):
         qs = [
@@ -201,8 +201,8 @@ class GradeTestCase(unittest.TestCase):
             }
         )
         attempts = {a["question_id"]: a for a in res["attempts"]}
-        self.assertEqual(attempts[qids[0]]["score"], 5)
-        self.assertEqual(attempts[qids[1]]["score"], 5)
+        self.assertIs(attempts[qids[0]]["is_correct"], True)
+        self.assertIs(attempts[qids[1]]["is_correct"], True)
 
     def test_unreadable_image_answer_requires_user_reinput(self):
         paper_id, qids = self.standard_paper()

@@ -261,9 +261,9 @@ def register(sub) -> None:
     _add_payload_args(p)
     p.set_defaults(func=cmd_answer_submit)
 
-    grade = sub.add_parser("grade", help="主观题评分与复核")
+    grade = sub.add_parser("grade", help="主观题判定与复核")
     grade_sub = grade.add_subparsers(dest="action", required=True)
-    p = grade_sub.add_parser("record", help="登记主观题评分")
+    p = grade_sub.add_parser("record", help="登记主观题对错判定")
     _add_payload_args(p)
     p.set_defaults(func=cmd_grade_record)
     p = grade_sub.add_parser("review", help="确认存疑题目")

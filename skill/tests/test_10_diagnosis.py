@@ -84,14 +84,13 @@ class DiagnosisCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def question(self, kp_id, difficulty, content, qtype="single_choice", score=5, **extra):
+    def question(self, kp_id, difficulty, content, qtype="single_choice", **extra):
         item = {
             "question_type": qtype,
             "question_content": content,
             "options": ["A. 对", "B. 错"] if qtype in ("single_choice", "multiple_choice") else None,
             "knowledge_point_ids": [kp_id],
             "difficulty": difficulty,
-            "total_score": score,
             "answer": "A",
             "explanation": "解析",
             "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
@@ -216,7 +215,7 @@ class TestMasteryDiagnosis(DiagnosisCase):
             "grades": [
                 {
                     "question_id": qids[2],
-                    "score": 5,
+                    "is_correct": True,
                     "grading_basis": "存疑",
                     "confidence": 0.4,
                     "status": "pending_review",
@@ -241,7 +240,7 @@ class TestMasteryDiagnosis(DiagnosisCase):
                     "paper_attempt_id": pa,
                     "question_id": qids[2],
                     "confirmed": True,
-                    "final_score": 5,
+                    "is_correct": True,
                 },
                 ensure_ascii=False,
             ),
@@ -271,7 +270,7 @@ class TestMasteryDiagnosis(DiagnosisCase):
                     "course_id": self.course,
                     "paper_attempt_id": pa,
                     "grades": [
-                        {"question_id": qids[1], "score": 0, "grading_basis": "复评改判为错"}
+                        {"question_id": qids[1], "is_correct": False, "grading_basis": "复评改判为错"}
                     ],
                 },
                 ensure_ascii=False,
@@ -329,8 +328,29 @@ class TestMasteryDiagnosis(DiagnosisCase):
         attempts = run_cli(
             self.data_dir, "attempt", "show", "--course", self.course, "--paper-attempt", pa
         )["attempts"]
-        self.assertEqual(attempts[0]["score"], 5)
+        self.assertIs(attempts[0]["is_correct"], True)
         self.assertEqual(attempts[0]["grading_status"], "graded")
+
+
+    def test_repeated_diagnosis_has_identical_fixed_report_format(self):
+        paper_id, qids = self.make_paper(
+            [self.question(self.kp["网络分类"], "easy", "简单题")]
+        )
+        pa = self.submit(paper_id, {qids[0]: "A"})
+        first = self.diagnose(pa)
+        second = self.diagnose(pa)
+        self.assertEqual(first["diagnosis_id"], second["diagnosis_id"])
+        self.assertEqual(first["evaluated_at"], second["evaluated_at"])
+        self.assertEqual(first["report_markdown"], second["report_markdown"])
+        report = first["report_markdown"]
+        for heading in (
+            "## 诊断结果",
+            "### 章节掌握情况",
+            "### 知识点掌握情况",
+            "### 重点复习（掌握不足）",
+            "### 尚未评估",
+        ):
+            self.assertIn(heading, report, heading)
 
     def test_diagnosis_triggered_automatically_after_subjective_grading(self):
         qs = [
@@ -340,7 +360,7 @@ class TestMasteryDiagnosis(DiagnosisCase):
                 "medium",
                 "简单题二",
                 qtype="short_answer",
-                grading_rubric="答对得 5 分",
+                grading_rubric="答出要点为答对，否则为答错",
             ),
         ]
         paper_id, qids = self.make_paper(qs)
@@ -357,7 +377,7 @@ class TestMasteryDiagnosis(DiagnosisCase):
                     "grades": [
                         {
                             "question_id": qids[1],
-                            "score": 5,
+                            "is_correct": True,
                             "grading_basis": "答出要点",
                             "confidence": 0.9,
                             "status": "graded",

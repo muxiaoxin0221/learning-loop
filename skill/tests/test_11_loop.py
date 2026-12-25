@@ -73,10 +73,9 @@ class TestReviewAndRetestLoop(unittest.TestCase):
             "options": ["A. 对", "B. 错"] if qtype == "single_choice" else None,
             "knowledge_point_ids": [self.kp_id],
             "difficulty": difficulty,
-            "total_score": 5,
             "answer": "A",
             "explanation": "见教材第一章。",
-            "grading_rubric": "正确得 5 分" if qtype == "short_answer" else None,
+            "grading_rubric": "答对要点为答对，否则为答错" if qtype == "short_answer" else None,
             "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
         }
 

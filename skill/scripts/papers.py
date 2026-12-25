@@ -104,9 +104,6 @@ def _apply_params(params: dict, questions: list[dict]) -> tuple[dict, list[str]]
     if "difficulty" not in params:
         params["difficulty"] = DEFAULT_DIFFICULTY
         defaults_applied.append("difficulty")
-    if "total_score" not in params:
-        params["total_score"] = sum(float(q.get("total_score") or 0) for q in questions)
-        defaults_applied.append("total_score")
     if "coverage" not in params:
         params["coverage"] = DEFAULT_COVERAGE
         defaults_applied.append("coverage")
@@ -139,13 +136,6 @@ def _validate_question(conn, course_id: str, question: dict, index: int, knowled
     difficulty = question.get("difficulty")
     if difficulty not in DIFFICULTIES:
         raise StoreError(f"{label}缺少有效难度（easy/medium/hard）")
-    try:
-        total_score = float(question.get("total_score"))
-    except (TypeError, ValueError):
-        raise StoreError(f"{label}缺少有效分值")
-    if total_score <= 0:
-        raise StoreError(f"{label}分值必须大于 0")
-
     kp_ids = list(question.get("knowledge_point_ids") or [])
     if not kp_ids:
         raise StoreError(f"{label}必须关联知识点（knowledge_point_ids）")
@@ -166,7 +156,7 @@ def _validate_question(conn, course_id: str, question: dict, index: int, knowled
     if (question.get("answer") is None) or str(question.get("answer")).strip() == "":
         raise StoreError(f"{label}缺少标准答案")
     if qtype in SUBJECTIVE_TYPES and not (question.get("grading_rubric") or "").strip():
-        raise StoreError(f"{label}是主观题，必须提供评分标准（grading_rubric）")
+        raise StoreError(f"{label}是主观题，必须提供答对/答错判定要点（grading_rubric）")
     refs = question.get("source_references") or []
     if not refs:
         raise StoreError(f"{label}缺少教材出处（source_references），题目必须可追溯到教材")
@@ -181,7 +171,6 @@ def _validate_question(conn, course_id: str, question: dict, index: int, knowled
         "knowledge_point_ids": kp_ids,
         "primary_knowledge_point_id": primary,
         "difficulty": difficulty,
-        "total_score": total_score,
         "answer": question.get("answer"),
         "explanation": question.get("explanation") or "",
         "grading_rubric": question.get("grading_rubric") or "",
@@ -198,7 +187,6 @@ def _question_row(row, include_answers: bool) -> dict:
         "knowledge_point_ids": _loads(row["knowledge_point_ids"], []),
         "primary_knowledge_point_id": row["primary_knowledge_point_id"],
         "difficulty": row["difficulty"],
-        "total_score": row["total_score"],
         "source_references": _loads(row["source_references"], []),
         "position": row["position"],
     }
@@ -241,8 +229,6 @@ def create_paper(root: Path, payload: dict) -> dict:
             _validate_question(conn, course_id, q, idx, knowledge_ids)
             for idx, q in enumerate(questions_in)
         ]
-        max_score = sum(q["total_score"] for q in validated)
-
         paper_id = next_seq(conn, "papers", "paper_id", "P", 4)
         conn.execute(
             """INSERT INTO papers (paper_id, course_id, title, params, mode, scope, created_at)
@@ -262,9 +248,9 @@ def create_paper(root: Path, payload: dict) -> dict:
             conn.execute(
                 """INSERT INTO questions
                    (question_id, paper_id, course_id, question_type, question_content, options,
-                    knowledge_point_ids, primary_knowledge_point_id, difficulty, total_score,
+                    knowledge_point_ids, primary_knowledge_point_id, difficulty,
                     answer, explanation, grading_rubric, source_references, position)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     question_id,
                     paper_id,
@@ -275,7 +261,6 @@ def create_paper(root: Path, payload: dict) -> dict:
                     _dumps(q["knowledge_point_ids"], []),
                     q["primary_knowledge_point_id"],
                     q["difficulty"],
-                    q["total_score"],
                     json.dumps(q["answer"], ensure_ascii=False)
                     if not isinstance(q["answer"], str)
                     else q["answer"],
@@ -298,7 +283,6 @@ def create_paper(root: Path, payload: dict) -> dict:
         "course_id": course_id,
         "paper": paper,
         "questions": questions,
-        "max_score": max_score,
         "defaults_applied": defaults_applied,
         "paper_markdown_path": exported["paper_markdown_path"],
         "answers_markdown_path": exported["answers_markdown_path"],
@@ -312,7 +296,7 @@ def _load_paper(conn, course_id: str, paper_id: str) -> dict:
     if row is None:
         raise StoreError(f"找不到试卷：{paper_id}")
     totals = conn.execute(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(total_score), 0) AS total FROM questions WHERE paper_id = ?",
+        "SELECT COUNT(*) AS n FROM questions WHERE paper_id = ?",
         (paper_id,),
     ).fetchone()
     return {
@@ -324,7 +308,6 @@ def _load_paper(conn, course_id: str, paper_id: str) -> dict:
         "scope": _loads(row["scope"], None),
         "created_at": row["created_at"],
         "question_count": totals["n"],
-        "max_score": totals["total"],
     }
 
 
@@ -391,11 +374,11 @@ def export_paper(root: Path, course_id: str, paper_id: str) -> dict:
     data = show_paper(root, course_id, paper_id, include_answers=True)
     paper = data["paper"]
     lines = [f"# {paper['title'] or '试卷'}", ""]
-    answer_lines = [f"# {paper['title'] or '试卷'} — 标准答案与评分标准", ""]
+    answer_lines = [f"# {paper['title'] or '试卷'} — 标准答案与判定要点", ""]
     for idx, q in enumerate(data["questions"], start=1):
         lines.append(
             f"## {idx}. （{TYPE_LABELS.get(q['question_type'], q['question_type'])}，"
-            f"{DIFFICULTY_LABELS.get(q['difficulty'], q['difficulty'])}，{q['total_score']} 分）"
+            f"{DIFFICULTY_LABELS.get(q['difficulty'], q['difficulty'])}）"
         )
         lines.append("")
         lines.append(q["question_content"])
@@ -406,8 +389,7 @@ def export_paper(root: Path, course_id: str, paper_id: str) -> dict:
             lines.append("")
 
         answer_lines.append(
-            f"## {idx}. （{TYPE_LABELS.get(q['question_type'], q['question_type'])}，"
-            f"{q['total_score']} 分）"
+            f"## {idx}. （{TYPE_LABELS.get(q['question_type'], q['question_type'])}）"
         )
         answer_lines.append("")
         answer_lines.append(f"**标准答案：** {q['answer']}")
@@ -416,7 +398,7 @@ def export_paper(root: Path, course_id: str, paper_id: str) -> dict:
             answer_lines.append(f"**解析：** {q['explanation']}")
             answer_lines.append("")
         if q.get("grading_rubric"):
-            answer_lines.append(f"**评分标准：** {q['grading_rubric']}")
+            answer_lines.append(f"**判定要点：** {q['grading_rubric']}")
             answer_lines.append("")
         answer_lines.append(
             f"**知识点：** {', '.join(q.get('knowledge_point_ids') or [])}"

@@ -92,6 +92,96 @@ def _chapter_status(statuses: list[str]) -> str:
     return "mastered"
 
 
+STATUS_LABELS = {
+    "mastered": "已掌握",
+    "basic": "基本掌握",
+    "weak": "掌握不足",
+    "unassessed": "未评估",
+}
+
+
+def render_report(result: dict) -> str:
+    """生成固定格式的 Markdown 诊断报告。"""
+    knowledge_points = result.get("knowledge_points") or []
+    chapters = result.get("chapters") or []
+    counts = {key: 0 for key in STATUS_LABELS}
+    for kp in knowledge_points:
+        if kp["status"] in counts:
+            counts[kp["status"]] += 1
+    lines = [
+        "## 诊断结果",
+        "",
+        f"- 课程：{result.get('course_id')}",
+        f"- 作答批次：{result.get('paper_attempt_id') or '全部历史'}",
+        f"- 诊断编号：{result.get('diagnosis_id')}",
+        f"- 诊断时间：{result.get('evaluated_at')}",
+        (
+            f"- 总体统计：共 {len(knowledge_points)} 个知识点，"
+            f"已掌握 {counts['mastered']}，基本掌握 {counts['basic']}，"
+            f"掌握不足 {counts['weak']}，未评估 {counts['unassessed']}"
+        ),
+        "",
+        "### 章节掌握情况",
+        "",
+        "| 章节 | 状态 | 已掌握 | 基本掌握 | 掌握不足 | 未评估 | 合计 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    if chapters:
+        for ch in chapters:
+            c = ch.get("counts") or {}
+            title = f"{ch.get('number') or ''} {ch.get('title') or ''}".strip() or ch.get("chapter_id")
+            lines.append(
+                f"| {title} | {STATUS_LABELS.get(ch['status'], ch['status'])} | "
+                f"{c.get('mastered', 0)} | {c.get('basic', 0)} | {c.get('weak', 0)} | "
+                f"{c.get('unassessed', 0)} | {c.get('total', 0)} |"
+            )
+    else:
+        lines.append("| （暂无章节） | - | - | - | - | - | - |")
+    lines += [
+        "",
+        "### 知识点掌握情况",
+        "",
+        "| 知识点 | 所属章节 | 状态 | 有效证据数 |",
+        "| --- | --- | --- | --- |",
+    ]
+    if knowledge_points:
+        for kp in knowledge_points:
+            lines.append(
+                f"| {kp.get('name')} | {kp.get('chapter_title') or kp.get('chapter_id') or '-'} | "
+                f"{STATUS_LABELS.get(kp['status'], kp['status'])} | {len(kp.get('evidence') or [])} |"
+            )
+    else:
+        lines.append("| （暂无知识点） | - | - | - |")
+    lines += ["", "### 重点复习（掌握不足）", ""]
+    weak = result.get("weak_knowledge_points") or []
+    if weak:
+        lines += [
+            "| 知识点 | 所属章节 | 教材位置 | 建议 |",
+            "| --- | --- | --- | --- |",
+        ]
+        for item in weak:
+            location = item.get("markdown_path") or "-"
+            if item.get("markdown_anchor"):
+                location = f"{location}（{item['markdown_anchor']}）"
+            lines.append(
+                f"| {item.get('name')} | {item.get('chapter_title') or item.get('chapter_id') or '-'} | "
+                f"{location} | {item.get('suggestion') or '-'} |"
+            )
+    else:
+        lines.append("无")
+    lines += ["", "### 尚未评估", ""]
+    unassessed = result.get("unassessed_knowledge_points") or []
+    if unassessed:
+        for item in unassessed:
+            lines.append(
+                f"- {item.get('chapter_title') or item.get('chapter_id') or '-'} / "
+                f"{item.get('name')}：尚无有效答题证据"
+            )
+    else:
+        lines.append("无")
+    return "\n".join(lines)
+
+
 def run_diagnosis(root: Path, payload: dict) -> dict:
     course_id = payload.get("course_id")
     if not course_id:
@@ -124,7 +214,7 @@ def run_diagnosis(root: Path, payload: dict) -> dict:
         ).fetchall()
 
         attempt_rows = conn.execute(
-            """SELECT a.attempt_id, a.question_id, a.grading_status, a.score, a.max_score,
+            """SELECT a.attempt_id, a.question_id, a.grading_status, a.is_correct,
                       q.difficulty, q.knowledge_point_ids, q.primary_knowledge_point_id
                FROM attempts a JOIN questions q ON q.question_id = a.question_id
                WHERE a.course_id = ? AND a.is_latest = 1
@@ -141,16 +231,12 @@ def run_diagnosis(root: Path, payload: dict) -> dict:
                 targets = [primary] if primary else []
             else:
                 targets = [primary] if primary else kp_ids
-            max_score = float(row["max_score"] or 0)
-            score = float(row["score"] or 0)
             item = {
                 "attempt_id": row["attempt_id"],
                 "question_id": row["question_id"],
                 "difficulty": row["difficulty"],
-                "correct": max_score > 0 and score >= max_score - 1e-9,
+                "correct": bool(row["is_correct"]),
                 "grading_status": row["grading_status"],
-                "score": score,
-                "max_score": max_score,
                 "order": idx,
             }
             for kid in targets:
@@ -247,7 +333,7 @@ def run_diagnosis(root: Path, payload: dict) -> dict:
         }
         ts = now()
         existing_diag = conn.execute(
-            "SELECT diagnosis_id, result FROM diagnoses WHERE course_id = ? "
+            "SELECT diagnosis_id, result, created_at FROM diagnoses WHERE course_id = ? "
             "AND paper_attempt_id IS ? ORDER BY diagnosis_id DESC LIMIT 1",
             (course_id, paper_attempt_id),
         ).fetchone()
@@ -258,22 +344,8 @@ def run_diagnosis(root: Path, payload: dict) -> dict:
             previous_result.pop("evaluated_at", None)
             if previous_result == result:
                 reusable_id = existing_diag["diagnosis_id"]
+                ts = existing_diag["created_at"] or ts
         diagnosis_id = reusable_id or next_seq(conn, "diagnoses", "diagnosis_id", "D", 4)
-        for item in knowledge_points:
-            conn.execute(
-                """INSERT INTO mastery (course_id, knowledge_id, status, evidence, evaluated_at)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(course_id, knowledge_id) DO UPDATE SET
-                     status = excluded.status, evidence = excluded.evidence,
-                     evaluated_at = excluded.evaluated_at""",
-                (
-                    course_id,
-                    item["knowledge_id"],
-                    item["status"],
-                    json.dumps(item["evidence"], ensure_ascii=False),
-                    ts,
-                ),
-            )
         for item in knowledge_points:
             conn.execute(
                 """INSERT INTO mastery (course_id, knowledge_id, status, evidence, evaluated_at)
@@ -307,6 +379,7 @@ def run_diagnosis(root: Path, payload: dict) -> dict:
 
     result["diagnosis_id"] = diagnosis_id
     result["evaluated_at"] = ts
+    result["report_markdown"] = render_report(result)
     return result
 
 

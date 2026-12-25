@@ -56,12 +56,12 @@ class TestSpecialistSkillDocs(unittest.TestCase):
 
     def test_paper_grade_doc_covers_low_confidence_and_versions(self):
         text = self.read("ll-paper-grade")
-        for needle in ("pending_review", "unreadable", "评分标准", "版本", "error_cause_certainty", "diagnose"):
+        for needle in ("pending_review", "unreadable", "判定要点", "is_correct", "版本", "error_cause_certainty", "diagnose"):
             self.assertIn(needle, text, needle)
 
     def test_diagnose_doc_covers_levels_and_evidence_rules(self):
         text = self.read("ll-diagnose")
-        for needle in ("unassessed", "weak", "basic", "mastered", "pending_review", "primary_knowledge_point_id", "未评估的知识点不能被当作已掌握"):
+        for needle in ("unassessed", "weak", "basic", "mastered", "pending_review", "primary_knowledge_point_id", "未评估的知识点不能被当作已掌握", "report_markdown", "固定输出格式"):
             self.assertIn(needle, text, needle)
 
     def test_all_docs_reference_real_cli_commands(self):

@@ -1,4 +1,4 @@
-"""自动阅卷：答案提交、客观题确定性评分、主观题结果登记、复核与版本。"""
+"""自动阅卷：答案提交、客观题确定性判定、主观题结果登记、复核与版本。"""
 from __future__ import annotations
 
 import json
@@ -58,15 +58,13 @@ def _answer_alternatives(answer) -> list:
 
 
 def grade_objective(question: dict, answer, tolerance: float = 0.01) -> dict:
-    """客观题确定性评分；主观题返回 graded=False。"""
+    """客观题确定性判定对错；主观题返回 graded=False。"""
     qtype = question.get("question_type")
-    max_score = float(question.get("total_score") or 0)
     standard = question.get("answer")
     if answer is None or str(answer).strip() == "":
         return {
             "graded": True,
-            "score": 0.0,
-            "max_score": max_score,
+            "is_correct": False,
             "correct": False,
             "grading_basis": "未作答",
         }
@@ -80,9 +78,7 @@ def grade_objective(question: dict, answer, tolerance: float = 0.01) -> dict:
         expected = set(_choice_letters(standard))
         given = set(_choice_letters(answer))
         correct = bool(expected) and given == expected
-        basis = (
-            f"多选正确选项集合 {sorted(expected)}，作答 {sorted(given)}"
-        )
+        basis = f"多选正确选项集合 {sorted(expected)}，作答 {sorted(given)}"
     elif qtype == "true_false":
         expected = _truth_value(standard)
         given = _truth_value(answer)
@@ -111,16 +107,14 @@ def grade_objective(question: dict, answer, tolerance: float = 0.01) -> dict:
     elif qtype in SUBJECTIVE_TYPES:
         return {
             "graded": False,
-            "max_score": max_score,
-            "grading_basis": "主观题需依据评分标准评分",
+            "grading_basis": "主观题需依据判定标准判断对错",
         }
     else:
         raise StoreError(f"不支持的题型：{qtype}")
 
     return {
         "graded": True,
-        "score": max_score if correct else 0.0,
-        "max_score": max_score,
+        "is_correct": correct,
         "correct": correct,
         "grading_basis": basis,
     }
@@ -198,16 +192,13 @@ def submit_answers(root: Path, payload: dict) -> dict:
             conn, "paper_attempts", "paper_attempt_id", "PA", 4
         )
         ts = now()
-        max_score = 0.0
-        total_score = 0.0
-        statuses = set()
         attempts_out = []
 
         conn.execute(
             """INSERT INTO paper_attempts
-               (paper_attempt_id, paper_id, course_id, submission_method, total_score,
-                max_score, status, submitted_at)
-               VALUES (?, ?, ?, ?, 0, 0, 'in_progress', ?)""",
+               (paper_attempt_id, paper_id, course_id, submission_method,
+                correct_count, wrong_count, total_count, status, submitted_at)
+               VALUES (?, ?, ?, ?, 0, 0, 0, 'in_progress', ?)""",
             (
                 paper_attempt_id,
                 paper_id,
@@ -219,7 +210,6 @@ def submit_answers(root: Path, payload: dict) -> dict:
 
         for row in question_rows:
             qid = row["question_id"]
-            max_score += float(row["total_score"])
             entry = raw.get(qid)
             user_answer = None
             answered = 0
@@ -228,25 +218,19 @@ def submit_answers(root: Path, payload: dict) -> dict:
                 if user_answer is not None and str(user_answer).strip() != "":
                     answered = 1
 
-            if answered == 0 and row["question_type"] in SUBJECTIVE_TYPES:
+            if row["question_type"] in SUBJECTIVE_TYPES:
                 grading_status = "pending_grading"
-                score = 0.0
-                basis = "未作答，待主观题评分" if user_answer in (None, "") else "待主观题评分"
-                confidence = None
-            elif row["question_type"] in SUBJECTIVE_TYPES:
-                grading_status = "pending_grading"
-                score = 0.0
-                basis = "待依据评分标准评分"
+                is_correct = None
+                basis = "未作答，待主观题判定" if answered == 0 else "待依据判定标准判断对错"
                 confidence = None
             else:
                 question = {
                     "question_type": row["question_type"],
                     "answer": row["answer"],
-                    "total_score": row["total_score"],
                 }
                 graded = grade_objective(question, user_answer, tolerance)
                 grading_status = "graded"
-                score = graded["score"]
+                is_correct = bool(graded["is_correct"])
                 basis = graded["grading_basis"]
                 confidence = 1.0 if answered else None
 
@@ -254,9 +238,9 @@ def submit_answers(root: Path, payload: dict) -> dict:
             conn.execute(
                 """INSERT INTO attempts
                    (attempt_id, paper_attempt_id, course_id, question_id, user_answer, answered,
-                    score, max_score, grading_status, confidence, error_cause,
+                    is_correct, grading_status, confidence, error_cause,
                     error_cause_certainty, grading_basis, version, is_latest, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, 1, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, 1, ?)""",
                 (
                     attempt_id,
                     paper_attempt_id,
@@ -264,24 +248,20 @@ def submit_answers(root: Path, payload: dict) -> dict:
                     qid,
                     None if user_answer is None else str(user_answer),
                     answered,
-                    score,
-                    float(row["total_score"]),
+                    None if is_correct is None else (1 if is_correct else 0),
                     grading_status,
                     confidence,
                     basis,
                     ts,
                 ),
             )
-            total_score += score
-            statuses.add(grading_status)
             attempts_out.append(
                 {
                     "attempt_id": attempt_id,
                     "question_id": qid,
                     "user_answer": user_answer,
                     "answered": answered,
-                    "score": score,
-                    "max_score": float(row["total_score"]),
+                    "is_correct": is_correct,
                     "grading_status": grading_status,
                     "confidence": confidence,
                     "grading_basis": basis,
@@ -289,13 +269,7 @@ def submit_answers(root: Path, payload: dict) -> dict:
                 }
             )
 
-        paper_status = _summarize_status(statuses)
-        max_score = sum(float(r["total_score"]) for r in question_rows)
-        conn.execute(
-            """UPDATE paper_attempts SET total_score = ?, max_score = ?, status = ?
-               WHERE paper_attempt_id = ?""",
-            (total_score, max_score, paper_status, paper_attempt_id),
-        )
+        _refresh_paper_attempt(conn, paper_attempt_id)
         conn.commit()
         paper_attempt = _load_paper_attempt(conn, course_id, paper_attempt_id)
     finally:
@@ -322,8 +296,7 @@ def _attempts_out(conn, paper_attempt_id: str) -> list[dict]:
                 "question_id": r["question_id"],
                 "user_answer": r["user_answer"],
                 "answered": r["answered"],
-                "score": r["score"],
-                "max_score": r["max_score"],
+                "is_correct": None if r["is_correct"] is None else bool(r["is_correct"]),
                 "grading_status": r["grading_status"],
                 "confidence": r["confidence"],
                 "grading_basis": r["grading_basis"],
@@ -383,8 +356,9 @@ def _load_paper_attempt(conn, course_id: str, paper_attempt_id: str) -> dict:
         "paper_id": row["paper_id"],
         "course_id": row["course_id"],
         "submission_method": row["submission_method"],
-        "total_score": row["total_score"],
-        "max_score": row["max_score"],
+        "correct_count": row["correct_count"],
+        "wrong_count": row["wrong_count"],
+        "total_count": row["total_count"],
         "status": row["status"],
         "submitted_at": row["submitted_at"],
     }
@@ -421,8 +395,7 @@ def show_attempt(root: Path, course_id: str, paper_attempt_id: str) -> dict:
                     "user_answer": r["user_answer"],
                     "answered": r["answered"],
                     "standard_answer": r["standard_answer"],
-                    "score": r["score"],
-                    "max_score": r["max_score"],
+                    "is_correct": None if r["is_correct"] is None else bool(r["is_correct"]),
                     "grading_status": r["grading_status"],
                     "confidence": r["confidence"],
                     "error_cause": r["error_cause"],
@@ -444,7 +417,7 @@ def show_attempt(root: Path, course_id: str, paper_attempt_id: str) -> dict:
         conn.close()
 
 
-# ---------------------------------------------------------------- 主观题评分
+# ---------------------------------------------------------------- 主观题判定
 
 ERROR_CAUSES = {
     "concept": "概念理解",
@@ -460,7 +433,7 @@ ERROR_CAUSES = {
 
 def _latest_attempts(conn, paper_attempt_id: str):
     return conn.execute(
-        """SELECT a.*, q.total_score AS question_max
+        """SELECT a.*
            FROM attempts a JOIN questions q ON q.question_id = a.question_id
            WHERE a.paper_attempt_id = ? AND a.is_latest = 1""",
         (paper_attempt_id,),
@@ -470,18 +443,22 @@ def _latest_attempts(conn, paper_attempt_id: str):
 def _refresh_paper_attempt(conn, paper_attempt_id: str) -> dict:
     rows = _latest_attempts(conn, paper_attempt_id)
     statuses = {r["grading_status"] for r in rows}
-    total = sum(float(r["score"] or 0) for r in rows)
-    max_score = sum(float(r["question_max"]) for r in rows)
-    row = conn.execute(
-        "SELECT course_id, paper_id FROM paper_attempts WHERE paper_attempt_id = ?",
-        (paper_attempt_id,),
-    ).fetchone()
+    graded = [r for r in rows if r["grading_status"] == "graded"]
+    correct_count = sum(1 for r in graded if r["is_correct"] == 1)
+    wrong_count = sum(1 for r in graded if r["is_correct"] == 0)
+    total_count = len(rows)
     status = _summarize_status(statuses)
     conn.execute(
-        "UPDATE paper_attempts SET total_score = ?, max_score = ?, status = ? WHERE paper_attempt_id = ?",
-        (total, max_score, status, paper_attempt_id),
+        "UPDATE paper_attempts SET correct_count = ?, wrong_count = ?, total_count = ?, status = ? "
+        "WHERE paper_attempt_id = ?",
+        (correct_count, wrong_count, total_count, status, paper_attempt_id),
     )
-    return {"status": status, "total_score": total, "max_score": max_score}
+    return {
+        "status": status,
+        "correct_count": correct_count,
+        "wrong_count": wrong_count,
+        "total_count": total_count,
+    }
 
 
 def _new_attempt_version(
@@ -490,8 +467,7 @@ def _new_attempt_version(
     course_id: str,
     question_id: str,
     *,
-    score: float,
-    max_score: float,
+    is_correct,
     grading_status: str,
     confidence,
     grading_basis: str,
@@ -516,9 +492,9 @@ def _new_attempt_version(
     conn.execute(
         """INSERT INTO attempts
            (attempt_id, paper_attempt_id, course_id, question_id, user_answer, answered,
-            score, max_score, grading_status, confidence, error_cause, error_cause_certainty,
+            is_correct, grading_status, confidence, error_cause, error_cause_certainty,
             grading_basis, version, is_latest, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
         (
             attempt_id,
             paper_attempt_id,
@@ -526,8 +502,7 @@ def _new_attempt_version(
             question_id,
             user_answer,
             answered,
-            score,
-            max_score,
+            None if is_correct is None else (1 if is_correct else 0),
             grading_status,
             confidence,
             error_cause,
@@ -587,14 +562,11 @@ def record_grades(root: Path, payload: dict) -> dict:
             qid = item.get("question_id")
             if qid not in questions:
                 raise StoreError(f"该作答批次中没有题目：{qid}")
-            question = questions[qid]
-            max_score = float(question["total_score"])
-            score = item.get("score")
-            if score is None:
-                raise StoreError(f"{qid} 缺少得分")
-            score = float(score)
-            if score < 0 or score > max_score:
-                raise StoreError(f"{qid} 得分超出范围（0 - {max_score}）")
+            if "is_correct" not in item or item.get("is_correct") is None:
+                raise StoreError(f"{qid} 缺少对错判定（is_correct）")
+            is_correct = item.get("is_correct")
+            if not isinstance(is_correct, bool):
+                raise StoreError(f"{qid} 的 is_correct 必须是布尔值")
             status = item.get("status") or "graded"
             if status not in ("graded", "pending_review"):
                 raise StoreError(f"{qid} 的批改状态无效：{status}")
@@ -618,10 +590,11 @@ def record_grades(root: Path, payload: dict) -> dict:
             basis = item.get("grading_basis") or ""
             note = item.get("note")
             if status == "pending_review":
+                verdict = "正确" if is_correct else "错误"
                 basis = (
                     f"{basis}｜存疑待确认：{note}"
                     if note
-                    else f"{basis}｜存疑待确认（暂定分 {score}）"
+                    else f"{basis}｜存疑待确认（暂定判定：{verdict}）"
                 ).strip("｜")
             previous = existing_latest.get(qid)
             attempt_id = _new_attempt_version(
@@ -629,8 +602,7 @@ def record_grades(root: Path, payload: dict) -> dict:
                 paper_attempt_id,
                 course_id,
                 qid,
-                score=score,
-                max_score=max_score,
+                is_correct=is_correct,
                 grading_status=status,
                 confidence=confidence,
                 grading_basis=basis,
@@ -643,8 +615,7 @@ def record_grades(root: Path, payload: dict) -> dict:
                 {
                     "attempt_id": attempt_id,
                     "question_id": qid,
-                    "score": score,
-                    "max_score": max_score,
+                    "is_correct": is_correct,
                     "grading_status": status,
                     "confidence": confidence,
                     "grading_basis": basis,
@@ -654,7 +625,7 @@ def record_grades(root: Path, payload: dict) -> dict:
                     "provisional": status == "pending_review",
                 }
             )
-        summary = _refresh_paper_attempt(conn, paper_attempt_id)
+        _refresh_paper_attempt(conn, paper_attempt_id)
         conn.commit()
         paper_attempt = _load_paper_attempt(conn, course_id, paper_attempt_id)
     finally:
@@ -701,19 +672,21 @@ def review_grade(root: Path, payload: dict) -> dict:
         ).fetchone()
         if latest is None:
             raise StoreError(f"题目尚未批改：{question_id}")
-        max_score = float(question["total_score"])
-        score = payload.get("final_score")
-        score = float(latest["score"] if score is None else score)
-        if score < 0 or score > max_score:
-            raise StoreError(f"得分超出范围（0 - {max_score}）")
+        if "is_correct" in payload:
+            is_correct = payload.get("is_correct")
+            if not isinstance(is_correct, bool):
+                raise StoreError("is_correct 必须是布尔值")
+        elif latest["is_correct"] is not None:
+            is_correct = bool(latest["is_correct"])
+        else:
+            raise StoreError(f"题目尚未完成对错判定：{question_id}")
         basis = payload.get("grading_basis") or f"{latest['grading_basis']}｜用户已确认"
         attempt_id = _new_attempt_version(
             conn,
             paper_attempt_id,
             course_id,
             question_id,
-            score=score,
-            max_score=max_score,
+            is_correct=is_correct,
             grading_status="graded",
             confidence=payload.get("confidence", latest["confidence"] if latest["confidence"] is not None else 1.0),
             grading_basis=basis,
@@ -738,7 +711,7 @@ def review_grade(root: Path, payload: dict) -> dict:
         "paper_attempt": paper_attempt,
         "attempt_id": attempt_id,
         "question_id": question_id,
-        "score": score,
+        "is_correct": is_correct,
         "grading_status": "graded",
         "diagnosis": diagnosis,
     }

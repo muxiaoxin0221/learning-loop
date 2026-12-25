@@ -72,7 +72,6 @@ class TestVariantQuestions(unittest.TestCase):
             "options": ["A. 局域网", "B. 城域网", "C. 广域网", "D. 都不是"],
             "knowledge_point_ids": [self.kp_id],
             "difficulty": "medium",
-            "total_score": 5,
             "answer": "A",
             "explanation": "见教材第一章。",
             "source_references": [{"markdown_path": "markdown/chapter_01.md"}],

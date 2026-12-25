@@ -40,6 +40,7 @@ TYPE_LABELS = {
     "calculation": "计算题",
 }
 DIFFICULTY_LABELS = {"easy": "简单", "medium": "中等", "hard": "困难"}
+CHINESE_NUMERALS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
 
 
 def _loads(value, default):
@@ -125,12 +126,32 @@ def _apply_params(params: dict, questions: list[dict]) -> tuple[dict, list[str]]
     return params, defaults_applied
 
 
+TYPE_PREFIX_PATTERNS = {
+    "true_false": ("判断题", "判断"),
+    "fill_blank": ("填空题", "填空"),
+}
+
+
+def _strip_type_prefix(qtype: str, content: str) -> str:
+    """去掉题干开头多余的题型前缀，如“判断：”“填空：”。"""
+    prefixes = TYPE_PREFIX_PATTERNS.get(qtype)
+    if not prefixes:
+        return content
+    text = content.lstrip()
+    for prefix in prefixes:
+        for sep in ("：", ":"):
+            token = f"{prefix}{sep}"
+            if text.startswith(token):
+                return text[len(token):].lstrip()
+    return content
+
+
 def _validate_question(conn, course_id: str, question: dict, index: int, knowledge_ids: set[str]) -> dict:
     label = f"第 {index + 1} 题"
     qtype = question.get("question_type")
     if qtype not in QUESTION_TYPES:
         raise StoreError(f"{label}题型不受支持：{qtype}")
-    content = (question.get("question_content") or "").strip()
+    content = _strip_type_prefix(qtype, (question.get("question_content") or "").strip())
     if not content:
         raise StoreError(f"{label}缺少题目内容")
     difficulty = question.get("difficulty")
@@ -370,40 +391,82 @@ def _write_paper_markdown(
     }
 
 
+def _format_answer(value) -> str:
+    if isinstance(value, list):
+        return "、".join(str(item) for item in value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("[") and text.endswith("]"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    return "、".join(str(item) for item in parsed)
+            except json.JSONDecodeError:
+                pass
+        return value
+    return str(value)
+
+
+def _knowledge_point_names(root: Path, course_id: str) -> dict[str, str]:
+    conn = course_conn(root, course_id)
+    try:
+        rows = conn.execute(
+            "SELECT knowledge_id, name FROM knowledge_points WHERE course_id = ?",
+            (course_id,),
+        ).fetchall()
+        return {row["knowledge_id"]: row["name"] for row in rows}
+    finally:
+        conn.close()
+
+
 def export_paper(root: Path, course_id: str, paper_id: str) -> dict:
     data = show_paper(root, course_id, paper_id, include_answers=True)
     paper = data["paper"]
-    lines = [f"# {paper['title'] or '试卷'}", ""]
-    answer_lines = [f"# {paper['title'] or '试卷'} — 标准答案与判定要点", ""]
-    for idx, q in enumerate(data["questions"], start=1):
-        lines.append(
-            f"## {idx}. （{TYPE_LABELS.get(q['question_type'], q['question_type'])}，"
-            f"{DIFFICULTY_LABELS.get(q['difficulty'], q['difficulty'])}）"
-        )
-        lines.append("")
-        lines.append(q["question_content"])
-        lines.append("")
-        for option in q.get("options") or []:
-            lines.append(str(option))
-        if q.get("options"):
-            lines.append("")
+    kp_names = _knowledge_point_names(root, course_id)
+    groups = []
+    for qtype in QUESTION_TYPES:
+        items = [q for q in data["questions"] if q["question_type"] == qtype]
+        if items:
+            groups.append((qtype, items))
 
-        answer_lines.append(
-            f"## {idx}. （{TYPE_LABELS.get(q['question_type'], q['question_type'])}）"
-        )
-        answer_lines.append("")
-        answer_lines.append(f"**标准答案：** {q['answer']}")
-        answer_lines.append("")
-        if q.get("explanation"):
-            answer_lines.append(f"**解析：** {q['explanation']}")
+    title = paper["title"] or "试卷"
+    meta = f"> 课程：{course_id} ｜ 试卷：{paper_id} ｜ 共 {len(data['questions'])} 题"
+    lines = [f"# {title}", "", meta, ""]
+    answer_lines = [f"# {title} — 标准答案与判定要点", "", meta, ""]
+
+    number = 0
+    for group_idx, (qtype, items) in enumerate(groups):
+        type_label = TYPE_LABELS.get(qtype, qtype)
+        section_title = f"{CHINESE_NUMERALS[group_idx]}、{type_label}（共 {len(items)} 题）"
+        lines += [f"## {section_title}", ""]
+        answer_lines += [f"## {section_title}", ""]
+
+        for q in items:
+            number += 1
+            content = _strip_type_prefix(qtype, q["question_content"])
+            if qtype in ("true_false", "fill_blank", "short_answer"):
+                lines += [f"{number}. {content}", ""]
+            else:
+                lines += [f"**{number}. {content}**", ""]
+            for option in q.get("options") or []:
+                lines.append(f"- {option}")
+            if q.get("options"):
+                lines.append("")
+            if qtype in SUBJECTIVE_TYPES:
+                lines += ["**答：**", ""]
+
+            answer_lines += [f"### {number}. {content}", ""]
+            answer_lines.append(f"- **标准答案：** {_format_answer(q['answer'])}")
+            if q.get("explanation"):
+                answer_lines.append(f"- **解析：** {q['explanation']}")
+            if q.get("grading_rubric"):
+                answer_lines.append(f"- **判定要点：** {q['grading_rubric']}")
+            names = [
+                kp_names.get(kid, kid) for kid in (q.get("knowledge_point_ids") or [])
+            ]
+            if names:
+                answer_lines.append(f"- **知识点：** {'、'.join(names)}")
             answer_lines.append("")
-        if q.get("grading_rubric"):
-            answer_lines.append(f"**判定要点：** {q['grading_rubric']}")
-            answer_lines.append("")
-        answer_lines.append(
-            f"**知识点：** {', '.join(q.get('knowledge_point_ids') or [])}"
-        )
-        answer_lines.append("")
 
     paper_markdown = "\n".join(lines).strip() + "\n"
     answers_markdown = "\n".join(answer_lines).strip() + "\n"

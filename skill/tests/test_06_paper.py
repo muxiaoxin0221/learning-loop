@@ -152,8 +152,19 @@ class TestPaperGeneration(PaperTestCase):
         paper_text = paper_md.read_text(encoding="utf-8")
         answers_text = answers_md.read_text(encoding="utf-8")
         self.assertIn("下列哪一项属于局域网", paper_text)
+        self.assertIn("## 一、单项选择题（共 1 题）", paper_text)
+        self.assertIn("## 二、简答题（共 1 题）", paper_text)
+        self.assertIn("**1. 下列哪一项属于局域网？**", paper_text)
+        self.assertIn("- A. LAN", paper_text)
+        self.assertIn("2. 简述 OSI 七层模型包含哪些层。", paper_text)
+        self.assertNotIn("**2. 简述 OSI 七层模型包含哪些层。**", paper_text)
+        self.assertIn("**答：**", paper_text)
         self.assertNotIn("局域网即 LAN", paper_text)
         self.assertIn("局域网即 LAN", answers_text)
+        self.assertIn("- **标准答案：** A", answers_text)
+        self.assertIn("- **知识点：** 网络分类", answers_text)
+        self.assertIn("- **知识点：** OSI 七层模型", answers_text)
+        self.assertNotIn(self.kp["网络分类"], answers_text)
         self.assertIn("缺少任意一层为答错", answers_text)
 
         qs = out["questions"]
@@ -256,6 +267,105 @@ class TestPaperGeneration(PaperTestCase):
             self.make_payload(scope={"type": "chapter", "ids": ["CH999"]}), expect=(2,)
         )
         self.assertIn("CH999", out["error"])
+
+    def test_grouped_question_numbers_are_sequential_across_types(self):
+        qs = [
+            {
+                "question_type": "single_choice",
+                "question_content": "单选一",
+                "options": ["A. 对", "B. 错"],
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "A",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+            {
+                "question_type": "true_false",
+                "question_content": "判断一",
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "对",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+            {
+                "question_type": "single_choice",
+                "question_content": "单选二",
+                "options": ["A. 对", "B. 错"],
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "A",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+            {
+                "question_type": "fill_blank",
+                "question_content": "填空一",
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "答案",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+        ]
+        out = self.create(self.make_payload(questions=qs, params={"count": 4}))
+        exported = run_cli(
+            self.data_dir, "paper", "export", "--course", self.course, "--paper", out["paper_id"]
+        )
+        paper_md = exported["paper_markdown"]
+        self.assertIn("**1. 单选一**", paper_md)
+        self.assertIn("**2. 单选二**", paper_md)
+        self.assertIn("3. 判断一", paper_md)
+        self.assertIn("4. 填空一", paper_md)
+        answers_md = exported["answers_markdown"]
+        self.assertIn("### 1. 单选一", answers_md)
+        self.assertIn("### 2. 单选二", answers_md)
+        self.assertIn("### 3. 判断一", answers_md)
+        self.assertIn("### 4. 填空一", answers_md)
+
+    def test_question_type_prefixes_are_removed(self):
+        qs = self.questions()
+        qs[0]["question_content"] = "单选：不属于局域网的是？"
+        qs[0]["question_type"] = "single_choice"
+        qs[1]["question_content"] = "答：不是题型前缀不应处理"
+        extra = [
+            {
+                "question_type": "true_false",
+                "question_content": "判断：这是判断题",
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "对",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+            {
+                "question_type": "fill_blank",
+                "question_content": "填空:这是填空题",
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "easy",
+                "answer": "答案",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+            {
+                "question_type": "short_answer",
+                "question_content": "简答：请说明",
+                "knowledge_point_ids": [self.kp["网络分类"]],
+                "difficulty": "medium",
+                "answer": "说明",
+                "grading_rubric": "答对要点为正确",
+                "source_references": [{"markdown_path": "markdown/chapter_01.md"}],
+            },
+        ]
+        qs = [qs[0]] + extra
+        out = self.create(self.make_payload(questions=qs, params={"count": 4}))
+        contents = {q["question_type"]: q["question_content"] for q in out["questions"]}
+        self.assertEqual(contents["single_choice"], "单选：不属于局域网的是？")
+        self.assertEqual(contents["true_false"], "这是判断题")
+        self.assertEqual(contents["fill_blank"], "这是填空题")
+        self.assertEqual(contents["short_answer"], "简答：请说明")
+        exported = run_cli(
+            self.data_dir, "paper", "export", "--course", self.course, "--paper", out["paper_id"]
+        )
+        self.assertNotIn("判断：这是判断题", exported["paper_markdown"])
+        self.assertNotIn("填空:这是填空题", exported["paper_markdown"])
+        self.assertIn("这是判断题", exported["paper_markdown"])
+        self.assertIn("这是填空题", exported["paper_markdown"])
 
 
 if __name__ == "__main__":

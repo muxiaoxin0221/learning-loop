@@ -21,8 +21,8 @@ description: 按指定范围与参数生成试卷、标准答案、解析和答�
 
 1. **确定范围与题目素材**：在通过前置门禁后，用 `../ll-runtime/scripts/cli.py source chapters --course <id>` 确认章节结构，用 `../ll-runtime/scripts/cli.py kp list --course <id>` / `../ll-runtime/scripts/cli.py kp show` 取知识点；只读取指定范围对应的章节 Markdown（`markdown/chapter_*.md`）作为出题依据，不遍历或解析其他章节。
 2. **确定参数**：考试范围、题目数量、题型分布、难度（easy/medium/hard）、知识点覆盖方式（even/focus/specified）、考试模式（comprehensive/special/variant）。不设置题目分数。用户没指定的参数可以省略，脚本会采用合理默认值并在 `defaults_applied` 里列出——把默认值告知用户。MVP 支持六种题型：单选、多选、判断、填空、简答、计算。
-3. **生成题目**：每道题都要有 `question_type`、`question_content`、`options`（选择题）、`knowledge_point_ids`、`difficulty`、`answer`、`explanation`、`grading_rubric`（简答/计算题的答对/答错判定要点，必填）、`source_references`（教材出处）。题目不设置分数。综合题（关联多个知识点）必须指定 `primary_knowledge_point_id` 区分主要与辅助知识点。题目只基于指定教材，不编造教材中不存在的定义、公式或结论。
-4. **入库并同步 Markdown**：`../ll-runtime/scripts/cli.py paper create --json '<payload>'`，返回 `paper_id` 与题目，并同步把试卷与答案写入课程目录的 `papers/<paper_id>.md` 和 `papers/<paper_id>-answers.md`（返回 `paper_markdown_path` 与 `answers_markdown_path`）。把生成的 Markdown 试卷路径告知用户。
+3. **生成题目**：每道题都要有 `question_type`、`question_content`、`options`（选择题）、`knowledge_point_ids`、`difficulty`、`answer`、`explanation`、`grading_rubric`（简答/计算题的答对/答错判定要点，必填）、`source_references`（教材出处）。题目不设置分数。综合题（关联多个知识点）必须指定 `primary_knowledge_point_id` 区分主要与辅助知识点。题干直接写题目内容，不要添加“判断：”“填空：”等题型前缀。题目只基于指定教材，不编造教材中不存在的定义、公式或结论。
+4. **入库并同步 Markdown**：`../ll-runtime/scripts/cli.py paper create --json '<payload>'`，返回 `paper_id` 与题目，并同步把试卷与答案写入课程目录的 `papers/<paper_id>.md` 和 `papers/<paper_id>-answers.md`（返回 `paper_markdown_path` 与 `answers_markdown_path`）。把生成的 Markdown 试卷路径告知用户。试卷 Markdown 按题型分组，题目连续编号，选项使用列表；答案 Markdown 与试卷同结构，知识点显示名称而不是 ID。
 5. **展示与导出**：
    - 试卷视图（不含答案）：`../ll-runtime/scripts/cli.py paper show --course <id> --paper <P...>`
    - 答案与判定要点：`../ll-runtime/scripts/cli.py paper answers --course <id> --paper <P...>`
